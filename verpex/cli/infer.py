@@ -135,9 +135,13 @@ class SpineInferenceDataset(Dataset):
         zoom=(1, 1, 1),
         poi_indices=None,
         include_neighbors=False,
+        vert_embedding_list=None,
+        vert_embedding_alias=None,
     ):
         if poi_indices is None:
             poi_indices = DEFAULT_POI_INDICES
+        if vert_embedding_list is None:
+            vert_embedding_list = include_vert_list
         self.master_df = master_df
         self.input_shape = input_shape
         self.input_data_type = input_data_type
@@ -146,7 +150,23 @@ class SpineInferenceDataset(Dataset):
         self.poi_indices = torch.tensor(poi_indices)
         self.poi_idx_to_list_idx = {poi: idx for idx, poi in enumerate(poi_indices)}
         self.include_vert_list = include_vert_list
-        self.vert_idx_to_list_idx = {vert: idx for idx, vert in enumerate(include_vert_list)}
+        # The vertebra embedding index has to be the position in the *training*
+        # include_vert_list, not in whatever subset this scan happens to contain.
+        # include_vert_list here is filtered down to the labels present in the mask and
+        # padded with C6/C7, so indexing into it shifts every vertebra whenever the scan
+        # covers the cervical spine or is missing a level. Levels the model was not
+        # trained on (C6/C7 for most models) borrow the first trained vertebra's
+        # embedding so they still get a prediction.
+        self.vert_idx_to_list_idx = {vert: idx for idx, vert in enumerate(vert_embedding_list)}
+        # A level can sit in include_vert_list and still have no training cutouts, in
+        # which case its embedding is whatever init left there. vert_embedding_alias
+        # points such a level at a trained neighbour instead, e.g. {25: 24, 28: 19}.
+        for src, dst in (vert_embedding_alias or {}).items():
+            if dst not in self.vert_idx_to_list_idx:
+                raise ValueError(f"alias target vertebra {dst} is not in the training vert list")
+            self.vert_idx_to_list_idx[src] = self.vert_idx_to_list_idx[dst]
+        for vert in include_vert_list:
+            self.vert_idx_to_list_idx.setdefault(vert, 0)
 
     def __len__(self):
         return len(self.master_df)
@@ -430,6 +450,9 @@ def predict_subject_pois(  # noqa: ANN201
     inference_flipped=False,
     vert_msk_override: NII | None = None,
     input_data_override: NII | None = None,
+    save_cutouts: bool = True,
+    vert_embedding_alias: dict | None = None,
+    round_patch_centres: bool | None = None,
 ):
     """Run the model over one subject and write its predicted POI file.
 
@@ -440,6 +463,12 @@ def predict_subject_pois(  # noqa: ANN201
     The ``*_override`` arguments let a caller supply masks that are not on disk, for
     datasets whose masks have to be built at read time. When they are None,
     everything is read through ``vert_msk_ref`` and the BIDS container.
+
+    ``save_cutouts=False`` skips the per-vertebra debugging dump beside ``vert_out``.
+    ``vert_embedding_alias`` maps a vertebra label to a trained one whose embedding it
+    borrows (see :class:`SpineInferenceDataset`). ``round_patch_centres=False`` runs a
+    checkpoint trained in 3dVertPois as it was trained (see
+    :func:`verpex.evaluation.metrics.load_model_from_checkpoint`).
     """
     with open(dm_path, encoding="utf-8") as handle:
         dm_params = json.load(handle)
@@ -499,10 +528,12 @@ def predict_subject_pois(  # noqa: ANN201
         zoom=zoom,
         poi_indices=poi_indices,
         include_neighbors=use_neighbor,
+        vert_embedding_list=dm_params["include_vert_list"],
+        vert_embedding_alias=vert_embedding_alias,
     )
     dl = torch.utils.data.DataLoader(ds, batch_size=1, shuffle=False, collate_fn=safe_collate)
 
-    model = ev.load_model_from_checkpoint(model_path)
+    model = ev.load_model_from_checkpoint(model_path, round_patch_centres=round_patch_centres)
 
     partial_centroids = []
     first = True
@@ -571,28 +602,31 @@ def predict_subject_pois(  # noqa: ANN201
             if use_neighbor:
                 unpadded_refined_preds_ctd.map_labels_(label_map_subregion=poi_flip_pairs)
 
-        subject_dir: Path = vert_out.parent.joinpath("cutouts-preproccessed")
-        subject_dir.mkdir(parents=True, exist_ok=True)
+        # Per-vertebra cutout dump: the prediction in cutout space plus the mask and
+        # input it was made from. About 5 files per vertebra; nothing downstream reads them.
+        if save_cutouts:
+            subject_dir: Path = vert_out.parent.joinpath("cutouts-preproccessed")
+            subject_dir.mkdir(parents=True, exist_ok=True)
 
-        ctd_save_path = os.path.join(subject_dir, str(subject) + "_" + str(vertebra) + "_pred.json")
-        ctd_global_save_path = ctd_save_path.replace("_pred.json", "_pred_global.json")
+            ctd_save_path = os.path.join(subject_dir, str(subject) + "_" + str(vertebra) + "_pred.json")
+            ctd_global_save_path = ctd_save_path.replace("_pred.json", "_pred_global.json")
 
-        unpadded_cutout_poi.save(ctd_save_path, verbose=True)
-        unpadded_refined_preds_ctd_poi = POI.load(ctd_save_path)
-        unpadded_refined_preds_ctd_poi.to_global().save_mrk(ctd_global_save_path)
+            unpadded_cutout_poi.save(ctd_save_path, verbose=True)
+            unpadded_refined_preds_ctd_poi = POI.load(ctd_save_path)
+            unpadded_refined_preds_ctd_poi.to_global().save_mrk(ctd_global_save_path)
 
-        vertseg_save_path = ctd_save_path.replace("_pred.json", "_vertseg.nii.gz")
-        input_data_save_path = ctd_save_path.replace("_pred.json", f"_{input_data_type}.nii.gz")
+            vertseg_save_path = ctd_save_path.replace("_pred.json", "_vertseg.nii.gz")
+            input_data_save_path = ctd_save_path.replace("_pred.json", f"_{input_data_type}.nii.gz")
 
-        if os.path.exists(vert_path):
-            shutil.copy(vert_path, vertseg_save_path)
-        else:
-            print(f"⚠️ Segmentation file not found: {vert_path}")
+            if os.path.exists(vert_path):
+                shutil.copy(vert_path, vertseg_save_path)
+            else:
+                print(f"⚠️ Segmentation file not found: {vert_path}")
 
-        if os.path.exists(input_data_path):
-            shutil.copy(input_data_path, input_data_save_path)
-        else:
-            print(f"⚠️ Segmentation file not found: {input_data_path}")
+            if os.path.exists(input_data_path):
+                shutil.copy(input_data_path, input_data_save_path)
+            else:
+                print(f"⚠️ Segmentation file not found: {input_data_path}")
 
         revert_poi_to_original_space(unpadded_refined_preds_ctd, cutout_offset, orig_meta)
         first = False

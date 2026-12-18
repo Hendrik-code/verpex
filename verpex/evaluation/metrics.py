@@ -20,6 +20,7 @@ from verpex.geometry.spaces import batch_to_device
 from verpex.geometry.surface import (
     surface_project_coords,
 )
+from verpex.models.patch_extraction import PatchExtractor
 from verpex.modules.data_modules import POIDataModule
 from verpex.modules.poi_module import PoiPredictionModule
 from verpex.paths import get_path
@@ -139,9 +140,19 @@ def load_data_module_from_config(config_path, alternative_poi_ending=None, **kwa
     return POIDataModule(**config)
 
 
-def load_model_from_checkpoint(checkpoint_path):  # noqa: ANN201
-    """Load a trained :class:`PoiPredictionModule` from a checkpoint."""
-    return PoiPredictionModule.load_from_checkpoint(checkpoint_path)
+def load_model_from_checkpoint(checkpoint_path, round_patch_centres: bool | None = None):  # noqa: ANN201
+    """Load a trained :class:`PoiPredictionModule` from a checkpoint.
+
+    ``round_patch_centres=False`` makes its patch extractors truncate the patch centres
+    instead of rounding them, as the model was trained if it was trained in 3dVertPois;
+    None keeps the default (rounding).
+    """
+    model = PoiPredictionModule.load_from_checkpoint(checkpoint_path)
+    if round_patch_centres is not None:
+        for module in model.modules():
+            if isinstance(module, PatchExtractor):
+                module.round_centres = round_patch_centres
+    return model
 
 
 def combine_centroids(data_list):  # noqa: ANN201
