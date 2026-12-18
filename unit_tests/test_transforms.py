@@ -11,6 +11,7 @@ import pytest
 import torch
 
 from verpex.data.transforms import (
+    LandMarksRandHorizontalFlip,
     LandMarksRandHorizontalFlipNeighbor,
     LandmarksRandLabelDropout,
     LandmarksRandLimitedFov,
@@ -107,6 +108,28 @@ def test_flipping_twice_restores_the_original():
     out = flip(flip(batch))
     assert torch.equal(out["target"], before_target)
     assert torch.equal(out["input"], before_input)
+
+
+@pytest.mark.parametrize("flip_cls", [LandMarksRandHorizontalFlip, LandMarksRandHorizontalFlipNeighbor])
+def test_flipped_landmark_stays_on_its_voxel(flip_cls):
+    """torch.flip sends voxel i to n - 1 - i; the landmark must land on the same voxel.
+
+    It used to be mapped to n - i, one voxel off in x on every flipped sample. Flipping
+    twice could not catch that: n - (n - x) is x as well.
+    """
+    volume = torch.zeros(1, 10, 10, 10)
+    volume[0, 2, 5, 7] = 1.0
+    n_blocks = 1 if flip_cls is LandMarksRandHorizontalFlip else 3
+    batch = {
+        "input": volume,
+        "target": torch.tensor([[2.0, 5.0, 7.0]] * n_blocks),
+        "target_indices": torch.tensor([90] * n_blocks),
+    }
+    kwargs = {} if flip_cls is LandMarksRandHorizontalFlip else {"n_vertebrae": n_blocks}
+    out = flip_cls(prob=1.0, flip_pairs=FLIP_PAIRS, **kwargs)(batch)
+    voxel = out["input"][0].nonzero()[0].tolist()
+    for row in out["target"].tolist():
+        assert row == [float(v) for v in voxel]
 
 
 # ---------------------------------------------------------------------------

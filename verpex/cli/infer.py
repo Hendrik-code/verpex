@@ -520,7 +520,8 @@ def predict_subject_pois(  # noqa: ANN201
         refined_preds_batch = batch["refined_preds"]
         if inference_flipped:
             backflip_axis = flip_axis - 2
-            refined_preds_batch[:, :, backflip_axis] = batch["input"].shape[flip_axis] - refined_preds_batch[:, :, backflip_axis]
+            # torch.flip maps voxel i to n - 1 - i, so the same map takes predictions back.
+            refined_preds_batch[:, :, backflip_axis] = batch["input"].shape[flip_axis] - 1 - refined_preds_batch[:, :, backflip_axis]
 
         if project_to_surface:
             refined_preds_projected_batch, _ = surface_project_coords(refined_preds_batch, batch["surface"], requires_filling=True)

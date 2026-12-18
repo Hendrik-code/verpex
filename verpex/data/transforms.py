@@ -129,8 +129,8 @@ class LandMarksRandHorizontalFlip:
 
             dd["input"] = x_swapped
 
-            # Flip the landmarks horizontally
-            dd["target"][:, 0] = dd["input"].shape[1] - dd["target"][:, 0]
+            # Flip the landmarks horizontally. torch.flip maps voxel i to n - 1 - i.
+            dd["target"][:, 0] = dd["input"].shape[1] - 1 - dd["target"][:, 0]
 
             # Reorder the landmarks according to the swap indices
             indices_map = {k.item(): v for v, k in enumerate(target_indices)}
@@ -192,8 +192,8 @@ class LandMarksRandHorizontalFlipNeighbor:
 
             dd["input"] = x_swapped
 
-            # Flip the landmark coordinates along the same axis
-            dd["target"][:, 0] = dd["input"].shape[1] - dd["target"][:, 0]
+            # Flip the landmark coordinates along the same axis. torch.flip maps voxel i to n - 1 - i.
+            dd["target"][:, 0] = dd["input"].shape[1] - 1 - dd["target"][:, 0]
 
             new_positions = []
             for start in range(0, n_total, block):
