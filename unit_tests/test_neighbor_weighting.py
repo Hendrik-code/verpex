@@ -137,7 +137,9 @@ def test_per_vertebra_metrics_are_reported_in_millimetres(neighbor_batch):
     module = make_module()
     at_1mm = module._calculate_multi_vertebrae_metrics(neighbor_batch, "val")
     at_2mm = module._calculate_multi_vertebrae_metrics({**neighbor_batch, "zoom": torch.full((2, 3), 2.0)}, "val")
-    assert at_2mm["current_vertebra_mean_distance_val"] == pytest.approx(2.0 * at_1mm["current_vertebra_mean_distance_val"], rel=1e-5)
+    # floats: pytest >= 9.2 approx iterates its expected value, which fails on a 0-d tensor
+    expected = 2.0 * float(at_1mm["current_vertebra_mean_distance_val"])
+    assert float(at_2mm["current_vertebra_mean_distance_val"]) == pytest.approx(expected, rel=1e-5)
 
 
 class TestMaskedWeightedMean:
