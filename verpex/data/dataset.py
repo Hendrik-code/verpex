@@ -268,6 +268,13 @@ class PoiDataset(Dataset):
         data_dict["target"] = poi
         data_dict["target_indices"] = poi_indices
 
+        # Missing and bad landmarks are masked by id, so the mask has to exist before the
+        # transforms: a left/right flip reorders target rows and must reorder the mask too.
+        id_mask = torch.ones(poi.shape[0], dtype=torch.bool)
+        id_mask[[self.poi_idx_to_list_idx[bad_poi.item()] for bad_poi in bad_poi_list if bad_poi.item() in self.poi_indices]] = False
+        id_mask[[self.poi_idx_to_list_idx[missing_poi.item()] for missing_poi in missing_pois]] = False
+        data_dict["loss_mask"] = id_mask
+
         data_dict = self.transform(data_dict) if self.transform else data_dict
 
         # Identify pois outside of the input shape
@@ -284,19 +291,10 @@ class PoiDataset(Dataset):
             | (data_dict["target"][:, 2] > max_z)
         )
 
-        # Create a loss mask for pois shifted oustide of the image due to augmentation,
-        # missing pois from the ground truth and bad pois
-        loss_mask = torch.ones_like(data_dict["target"][:, 0])
-        loss_mask[outside_poi_indices] = 0
-        bad_poi_list_idx = [self.poi_idx_to_list_idx[bad_poi.item()] for bad_poi in bad_poi_list if bad_poi.item() in self.poi_indices]
-        loss_mask[bad_poi_list_idx] = 0
-        missing_poi_list_idx = [self.poi_idx_to_list_idx[missing_poi.item()] for missing_poi in missing_pois]
-        loss_mask[missing_poi_list_idx] = 0
-
-        # A transform may have masked landmarks itself - a limited-FOV cut removes the
-        # anatomy a landmark sits on. Intersect rather than overwrite, or that is lost.
-        carried = data_dict.get("loss_mask")
-        data_dict["loss_mask"] = loss_mask.bool() if carried is None else (loss_mask.bool() & carried.bool())
+        # Mask pois shifted outside of the image due to augmentation. The carried mask holds
+        # the missing and bad pois plus whatever a transform masked itself - a limited-FOV
+        # cut removes the anatomy a landmark sits on. Intersect rather than overwrite.
+        data_dict["loss_mask"] = data_dict["loss_mask"].bool() & ~outside_poi_indices
 
         transformed_mask = mask
         if self.show_neighbors:
@@ -776,6 +774,10 @@ class PoiNeighborDataset(Dataset):
         repeat_poi_indices = torch.cat([poi_indices for _ in range(3)])
         data_dict["target_indices"] = repeat_poi_indices
 
+        # The per-vertebra masks are indexed like target, so they travel through the
+        # transforms with it: a left/right flip reorders both.
+        data_dict["loss_mask"] = combined_loss_mask.bool()
+
         # apply transform
         data_dict = self.transform(data_dict) if self.transform else data_dict
 
@@ -793,12 +795,9 @@ class PoiNeighborDataset(Dataset):
             | (data_dict["target"][:, 2] > max_z)
         )
 
-        combined_loss_mask[outside_poi_indices] = 0
-
-        # A transform may have masked landmarks itself - a limited-FOV cut removes the
-        # anatomy a landmark sits on. Intersect rather than overwrite, or that is lost.
-        carried = data_dict.get("loss_mask")
-        data_dict["loss_mask"] = combined_loss_mask.bool() if carried is None else (combined_loss_mask.bool() & carried.bool())
+        # The carried mask already holds the per-vertebra masks and whatever a transform
+        # masked itself - a limited-FOV cut removes the anatomy a landmark sits on.
+        data_dict["loss_mask"] = data_dict["loss_mask"].bool() & ~outside_poi_indices
 
         transformed_mask = torch.from_numpy(mask)
         surface = compute_surface(transformed_mask, iterations=self.iterations)

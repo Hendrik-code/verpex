@@ -137,6 +137,9 @@ class LandMarksRandHorizontalFlip:
             new_positions = [indices_map[self.flip_pairs[k.item()]] for k in target_indices]
 
             dd["target"] = dd["target"][new_positions]
+            # A carried mask is indexed like target, so it has to move with the landmarks.
+            if "loss_mask" in dd:
+                dd["loss_mask"] = dd["loss_mask"][new_positions]
 
         return dd
 
@@ -203,6 +206,9 @@ class LandMarksRandHorizontalFlipNeighbor:
                 new_positions += [indices_map[self.flip_pairs[k.item()]] for k in target_indices[block_slice]]
 
             dd["target"] = dd["target"][new_positions]
+            # A carried mask is indexed like target, so it has to move with the landmarks.
+            if "loss_mask" in dd:
+                dd["loss_mask"] = dd["loss_mask"][new_positions]
 
         return dd
 
