@@ -11,6 +11,7 @@ import pytest
 import torch
 
 from verpex.data.transforms import (
+    LandMarksRandHorizontalFlip,
     LandMarksRandHorizontalFlipNeighbor,
     LandmarksRandLabelDropout,
     LandmarksRandLimitedFov,
@@ -78,6 +79,23 @@ def test_left_right_pairs_swap_in_every_block(n_per_vertebra):
     for block in range(3):
         start = block * n_per_vertebra
         assert (ids_out[start], ids_out[start + 1]) == (82.0, 81.0)
+
+
+@pytest.mark.parametrize("flip_cls", [LandMarksRandHorizontalFlip, LandMarksRandHorizontalFlipNeighbor])
+def test_flip_moves_a_carried_loss_mask_with_its_landmark(flip_cls):
+    """A masked landmark must stay masked wherever the flip puts its row.
+
+    The datasets mask missing and bad landmarks by id. Done after the flip, the mask hit
+    the slot the landmark had left: a bad left landmark was trained as the right one and
+    the good right one was dropped. The mask now rides along and must be permuted.
+    """
+    n_blocks = 1 if flip_cls is LandMarksRandHorizontalFlip else 3
+    batch, flip_pairs = make_batch(4, n_vertebrae=n_blocks)
+    batch["loss_mask"] = batch["target"][:, 2] != 81.0  # landmark 81 is bad in every block
+    kwargs = {} if flip_cls is LandMarksRandHorizontalFlip else {"n_vertebrae": n_blocks}
+    out = flip_cls(prob=1.0, flip_pairs=flip_pairs, **kwargs)(batch)
+    assert torch.equal(out["loss_mask"], out["target"][:, 2] != 81.0)
+    assert out["loss_mask"].sum() == 3 * n_blocks
 
 
 def test_landmark_count_that_does_not_divide_evenly_is_rejected():
