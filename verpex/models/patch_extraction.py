@@ -9,12 +9,16 @@ class PatchExtractor(nn.Module):
     CNN, giving the refinement transformer local image evidence to work from.
     """
 
-    def __init__(self, patch_size, feature_extraction_model):
+    def __init__(self, patch_size, feature_extraction_model, round_centres=True):
         super().__init__()
 
         self.patch_size = patch_size
 
         self.feature_extraction_model = feature_extraction_model
+
+        # False truncates the centres, as 3dVertPois did: a checkpoint trained there
+        # learned its offsets from truncated patches and needs them at inference too.
+        self.round_centres = round_centres
 
     def forward(self, x, centroids) -> torch.Tensor:
         """Extract a patch around each centroid and encode it.
@@ -56,7 +60,7 @@ class PatchExtractor(nn.Module):
         # Round centroids to integer indices; accept float or int input.
         # round(), not a bare .long(): truncation biases every patch up to a voxel
         # toward the origin relative to the sub-voxel coarse prediction.
-        centroids = centroids.round().long()
+        centroids = centroids.round().long() if self.round_centres else centroids.long()
 
         # 1D offset grid of length P centred on 0 → positions [-P//2, ..., P//2 - 1]
         offs = torch.arange(patch_size, device=device) - patch_size // 2

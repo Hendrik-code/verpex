@@ -115,6 +115,26 @@ def test_patch_centres_are_rounded_not_truncated():
     assert patches[0, 0, 0, centre, centre, centre] == 1.0
 
 
+def test_patch_centres_can_be_truncated_for_3dvertpois_checkpoints():
+    """Checkpoints trained in 3dVertPois learned from truncated centres; they must see them again."""
+    from monai.networks.nets.regressor import Regressor
+
+    extractor = PatchExtractor(
+        patch_size=16,
+        feature_extraction_model=Regressor(
+            in_shape=(1, 16, 16, 16), out_shape=(8,), channels=(8, 16, 32), strides=(2, 2, 2), kernel_size=3
+        ),
+        round_centres=False,
+    ).eval()
+    volume = torch.zeros(1, 1, 48, 48, 48)
+    volume[0, 0, 24, 24, 24] = 1.0  # a single hot voxel at 24
+
+    # 24.6 truncates to 24, the hot voxel.
+    patches = extractor.extract_patches(volume, torch.tensor([[[24.6, 24.6, 24.6]]]))
+    centre = patches.shape[-1] // 2
+    assert patches[0, 0, 0, centre, centre, centre] == 1.0
+
+
 @pytest.mark.parametrize("weight_features", [True, False])
 def test_heatmap_densenet_landmark_features_match_the_broadcast_formulation(weight_features):
     """The einsum contraction must equal the (B, N, F, H, W, D) broadcast it replaced.
